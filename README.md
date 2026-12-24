@@ -210,6 +210,20 @@ Format profile                           : Base Media
 […]
 ```
 
+### Getting several outputs from the same file
+
+Each call to `parse()` analyzes the file again. To get several outputs, use `open()` instead,
+which only analyzes it once.
+
+#### Example snippet
+```py
+from pymediainfo import MediaInfo
+
+with MediaInfo.open("my_video_file.mp4") as f:
+    media_info = f.format()
+    text = f.format("text", full=False)
+```
+
 ## Documentation
 
 For more detailed information, please refer to the reference documentation

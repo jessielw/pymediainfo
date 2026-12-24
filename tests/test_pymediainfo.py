@@ -524,6 +524,37 @@ class MediaInfoOutputTest(unittest.TestCase):
         assert media_info == "404567"
 
 
+@pytest.mark.parametrize("test_file", test_media_files)
+def test_open_returns_the_same_as_parse(test_file: str) -> None:
+    path = data_dir / test_file
+    with MediaInfo.open(path) as f:
+        assert f.format() == MediaInfo.parse(path)
+        for output in ("", "JSON", "General;%FileSize%"):
+            for full in (True, False):
+                expected = MediaInfo.parse(path, output=output, full=full)
+                assert f.format(output, full=full) == expected
+
+
+def test_open_filelike() -> None:
+    with (data_dir / "sample.mp4").open("rb") as media_file, MediaInfo.open(media_file) as f:
+        assert len(f.format().tracks) == 3
+
+
+def test_open_nonexistent_file() -> None:
+    with (
+        pytest.raises(FileNotFoundError),
+        MediaInfo.open(data_dir / "this file does not exist"),
+    ):
+        pass
+
+
+def test_open_format_after_close() -> None:
+    with MediaInfo.open(data_dir / "sample.mp4") as f:
+        pass
+    with pytest.raises(ValueError, match="closed"):
+        f.format()
+
+
 class MediaInfoTrackShortcutsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.mi_audio = MediaInfo.parse(data_dir / "sample.mp4")

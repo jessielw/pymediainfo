@@ -9,9 +9,13 @@ import re
 import sys
 import warnings
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from importlib import metadata
 from pathlib import Path
-from typing import Any, BinaryIO, Protocol, TypeAlias, cast, overload
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, TypeAlias, cast, overload
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 # Replace with io.Reader[bytes] once Python 3.14 is the minimum
@@ -525,6 +529,49 @@ class MediaInfo:  # noqa: PLW1641
                 msg = f"An error occurred while opening {filename} with libmediainfo"
                 raise RuntimeError(msg)
 
+    @classmethod
+    @contextmanager
+    def open(  # noqa: PLR0913
+        cls,
+        filename: FileLike,
+        *,
+        library_file: str | None = None,
+        cover_data: bool = False,
+        parse_speed: float = 0.5,
+        legacy_stream_display: bool = False,
+        buffer_size: int | None = 64 * 1024,
+    ) -> Iterator[OpenFile]:
+        """
+        Analyze a media file once and get several outputs from it.
+
+        This is a context manager which returns an :class:`OpenFile`. The parameters and
+        exceptions are the same as those of :meth:`parse`, and so are the limitations when
+        using threads.
+
+        Example:
+            >>> with pymediainfo.MediaInfo.open("tests/data/sample.mkv") as f:
+            ...     mi = f.format()
+            ...     text = f.format("", full=False)
+
+        """
+        lib, handle, _, lib_version = cls._get_library(library_file)
+        open_file = OpenFile(cls, lib, handle, lib_version)
+        try:
+            cls._set_parsing_options(
+                lib,
+                handle,
+                lib_version,
+                cover_data=cover_data,
+                parse_speed=parse_speed,
+                legacy_stream_display=legacy_stream_display,
+            )
+            # A previous call may have set an output that affects parsing, such as TimeCodeXML
+            lib.MediaInfo_Option(handle, "Inform", "")
+            cls._open_file(lib, handle, filename, buffer_size)
+            yield open_file
+        finally:
+            open_file._close()  # noqa: SLF001
+
     # The method may be called with output=<str>, in which case it returns a str
     @overload
     @classmethod
@@ -706,3 +753,61 @@ class MediaInfo:  # noqa: PLW1641
         :rtype: str
         """
         return json.dumps(self.to_data())
+
+
+class OpenFile:
+    """A media file analyzed by :meth:`MediaInfo.open`, which creates these objects."""
+
+    def __init__(
+        self,
+        media_info_class: type[MediaInfo],
+        lib: ctypes.CDLL,
+        handle: int,
+        lib_version: tuple[int, ...],
+    ) -> None:
+        self._media_info_class = media_info_class
+        self._lib = lib
+        self._handle: int | None = handle
+        # The XML option was renamed starting with version 17.10
+        self._xml_option = "OLDXML" if lib_version >= (17, 10) else "XML"
+
+    def _close(self) -> None:
+        handle, self._handle = self._handle, None
+        self._lib.MediaInfo_Close(handle)
+        self._lib.MediaInfo_Delete(handle)
+
+    @overload
+    def format(self, output: str, *, full: bool = True, encoding_errors: str = "strict") -> str: ...
+
+    @overload
+    def format(
+        self, output: None = None, *, full: bool = True, encoding_errors: str = "strict"
+    ) -> MediaInfo: ...
+
+    def format(
+        self, output: str | None = None, *, full: bool = True, encoding_errors: str = "strict"
+    ) -> MediaInfo | str:
+        """
+        Get an output without analyzing the file again.
+
+        The parameters are the same as those of :meth:`MediaInfo.parse`, except that ``output``
+        can't be ``"TimeCodeXML"`` or ``"Details"``, which must be set before parsing.
+
+        Like :meth:`MediaInfo.parse`, this method should not be called simultaneously from
+        multiple threads with different parameters, even for different files.
+
+        :rtype: str if ``output`` is set.
+        :rtype: :class:`MediaInfo` otherwise.
+        :raises ValueError: if the file is closed.
+        """
+        if self._handle is None:
+            msg = "The file is closed"
+            raise ValueError(msg)
+        self._lib.MediaInfo_Option(
+            self._handle, "Inform", self._xml_option if output is None else output
+        )
+        self._lib.MediaInfo_Option(self._handle, "Complete", "1" if full else "")
+        info: str = self._lib.MediaInfo_Inform(self._handle, 0)
+        if output is None:
+            return self._media_info_class(info, encoding_errors)
+        return info
