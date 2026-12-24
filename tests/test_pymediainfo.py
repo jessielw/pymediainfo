@@ -329,6 +329,39 @@ class MediaInfoOptionsTest(unittest.TestCase):
         assert self.raw_language_mi.tracks[1].language == "en"
 
 
+def test_mediainfo_options_reset_after_failure() -> None:
+    _, lib_version = _get_library_version()
+    if lib_version < (19, 9):
+        pytest.skip("The Reset option is not supported by this library version")
+    expected = MediaInfo.parse(data_dir / "sample.mkv")
+    with pytest.raises(FileNotFoundError):
+        MediaInfo.parse(
+            data_dir / "this file does not exist", mediainfo_options={"Language": "raw"}
+        )
+    assert MediaInfo.parse(data_dir / "sample.mkv") == expected
+
+
+def test_handle_deleted_after_read_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingFile:
+        def read(self, _size: int, /) -> bytes:
+            msg = "Read failed"
+            raise OSError(msg)
+
+    lib, handle, *versions = MediaInfo._get_library()  # noqa: SLF001
+    delete = lib.MediaInfo_Delete
+    deleted_handles = []
+
+    def record_delete(handle: int) -> None:
+        deleted_handles.append(handle)
+        delete(handle)
+
+    monkeypatch.setattr(lib, "MediaInfo_Delete", record_delete)
+    monkeypatch.setattr(MediaInfo, "_get_library", lambda _: (lib, handle, *versions))
+    with pytest.raises(OSError, match="Read failed"):
+        MediaInfo.parse(FailingFile())
+    assert deleted_handles == [handle]
+
+
 def test_old_library_warning_location(monkeypatch: pytest.MonkeyPatch) -> None:
     # Pretend that the library is too old to reset options, which makes parse() warn
     get_library = MediaInfo._get_library  # noqa: SLF001
